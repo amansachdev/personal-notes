@@ -3,16 +3,53 @@ import { escapeHtml } from './markdown.js';
 export const CLIPBOARD_DOC_ID = 'clipboard_data';
 
 export const CATEGORIES = [
-  { id: 'linkedin', label: 'LinkedIn', icon: 'in', placeholderLabel: 'LinkedIn Profile', placeholderValue: 'https://linkedin.com/in/your-handle' },
-  { id: 'github', label: 'GitHub', icon: '⌘', placeholderLabel: 'GitHub Profile', placeholderValue: 'https://github.com/your-username' },
-  { id: 'resume', label: 'Resume', icon: '📄', placeholderLabel: 'Resume Link / Bio', placeholderValue: 'https://drive.google.com/...' },
-  { id: 'link', label: 'Link', icon: '🔗', placeholderLabel: 'Portfolio / Website', placeholderValue: 'https://example.com' },
-  { id: 'address', label: 'Address', icon: '📍', placeholderLabel: 'Home / Office Address', placeholderValue: '123 Main Street, Apt 4B, City, State, ZIP' },
-  { id: 'text', label: 'Important Text', icon: '¶', placeholderLabel: 'Important Snippet', placeholderValue: 'Paste frequently used text, phone, email, or template…' },
+  {
+    id: 'profile',
+    label: 'Profile',
+    icon: '👤',
+    placeholderLabel: 'e.g. LinkedIn, GitHub, Portfolio',
+    placeholderValue: 'https://linkedin.com/in/... or https://github.com/...',
+  },
+  {
+    id: 'link',
+    label: 'Link',
+    icon: '🔗',
+    placeholderLabel: 'e.g. Website, Project URL',
+    placeholderValue: 'https://example.com',
+  },
+  {
+    id: 'resume',
+    label: 'Resume',
+    icon: '📄',
+    placeholderLabel: 'e.g. Resume Drive Link',
+    placeholderValue: 'https://drive.google.com/...',
+  },
+  {
+    id: 'address',
+    label: 'Address',
+    icon: '📍',
+    placeholderLabel: 'e.g. Home / Office Address',
+    placeholderValue: '123 Main Street, Apt 4B, City, State, ZIP',
+  },
+  {
+    id: 'text',
+    label: 'Important Text',
+    icon: '¶',
+    placeholderLabel: 'e.g. Email, Phone, Bio, Snippet',
+    placeholderValue: 'Paste frequently used text, email, phone, or template…',
+  },
 ];
 
+export function normalizeCategoryId(categoryId = '') {
+  if (categoryId === 'linkedin' || categoryId === 'github') {
+    return 'profile';
+  }
+  return CATEGORIES.some((cat) => cat.id === categoryId) ? categoryId : 'text';
+}
+
 function getCategoryMeta(categoryId) {
-  return CATEGORIES.find((cat) => cat.id === categoryId) || CATEGORIES[CATEGORIES.length - 1];
+  const normalized = normalizeCategoryId(categoryId);
+  return CATEGORIES.find((cat) => cat.id === normalized) || CATEGORIES[CATEGORIES.length - 1];
 }
 
 function isLikelyUrl(value = '') {
@@ -24,7 +61,12 @@ export function parseClipboardItems(rawText = '') {
   try {
     const parsed = JSON.parse(rawText);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item) => item && typeof item === 'object' && item.id && item.value);
+    return parsed
+      .filter((item) => item && typeof item === 'object' && item.id && item.value)
+      .map((item) => ({
+        ...item,
+        category: normalizeCategoryId(item.category),
+      }));
   } catch {
     return [];
   }
@@ -81,7 +123,7 @@ export function createDataClipboard({
   const labelInput = dialog.querySelector('#data-label-input');
   const valueInput = dialog.querySelector('#data-value-input');
   const cancelBtn = dialog.querySelector('#cancel-data-dialog');
-  let selectedCategory = 'linkedin';
+  let selectedCategory = 'profile';
 
   function updatePanelVisibility() {
     panel.classList.toggle('open', isOpen);
@@ -105,7 +147,7 @@ export function createDataClipboard({
   }
 
   function renderFilters() {
-    const usedCategories = new Set(items.map((item) => item.category));
+    const usedCategories = new Set(items.map((item) => normalizeCategoryId(item.category)));
     const filterOptions = [
       { id: 'all', label: 'All' },
       ...CATEGORIES.filter((cat) => usedCategories.has(cat.id)),
@@ -129,12 +171,13 @@ export function createDataClipboard({
 
     const q = searchQuery.trim().toLowerCase();
     const filtered = items.filter((item) => {
-      if (activeFilter !== 'all' && item.category !== activeFilter) return false;
+      const catId = normalizeCategoryId(item.category);
+      if (activeFilter !== 'all' && catId !== activeFilter) return false;
       if (!q) return true;
       return (
         (item.label && item.label.toLowerCase().includes(q)) ||
         (item.value && item.value.toLowerCase().includes(q)) ||
-        (item.category && item.category.toLowerCase().includes(q))
+        catId.toLowerCase().includes(q)
       );
     });
 
@@ -142,7 +185,7 @@ export function createDataClipboard({
       listEl.innerHTML = `
         <div class="data-empty">
           <div class="data-empty-title">Your persistent clipboard is empty</div>
-          <p>Save your LinkedIn, GitHub, resume links, addresses, and important snippets here to copy them with a single click anytime.</p>
+          <p>Save your profile URLs (LinkedIn, GitHub), resume links, addresses, and important snippets here to copy them with a single click anytime.</p>
           <div class="quick-preset-row">
             ${CATEGORIES.map(
               (cat) =>
@@ -189,21 +232,20 @@ export function createDataClipboard({
       .join('');
   }
 
-  function openAddDialog(defaultCategory = 'linkedin') {
+  function openAddDialog(defaultCategory = 'profile') {
     editingItemId = null;
-    selectedCategory = defaultCategory;
+    selectedCategory = normalizeCategoryId(defaultCategory);
     dialogTitle.textContent = 'Add to Data Clipboard';
     renderCategoryChips();
-    const meta = getCategoryMeta(selectedCategory);
-    labelInput.value = meta.placeholderLabel;
+    labelInput.value = '';
     valueInput.value = '';
     dialog.showModal();
-    valueInput.focus();
+    labelInput.focus();
   }
 
   function openEditDialog(item) {
     editingItemId = item.id;
-    selectedCategory = item.category || 'text';
+    selectedCategory = normalizeCategoryId(item.category);
     dialogTitle.textContent = 'Edit Clipboard Item';
     renderCategoryChips();
     labelInput.value = item.label || '';
@@ -251,7 +293,7 @@ export function createDataClipboard({
     updatePanelVisibility();
   });
 
-  addBtn.addEventListener('click', () => openAddDialog('linkedin'));
+  addBtn.addEventListener('click', () => openAddDialog('profile'));
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;
@@ -268,14 +310,13 @@ export function createDataClipboard({
   categoryContainer.addEventListener('click', (event) => {
     const chip = event.target.closest('button[data-category]');
     if (!chip) return;
-    const prevMeta = getCategoryMeta(selectedCategory);
     selectedCategory = chip.dataset.category;
-    const nextMeta = getCategoryMeta(selectedCategory);
-    if (!editingItemId && (!labelInput.value.trim() || labelInput.value === prevMeta.placeholderLabel)) {
-      labelInput.value = nextMeta.placeholderLabel;
-    }
     renderCategoryChips();
-    valueInput.focus();
+    if (!labelInput.value.trim()) {
+      labelInput.focus();
+    } else {
+      valueInput.focus();
+    }
   });
 
   listEl.addEventListener('click', (event) => {
@@ -358,7 +399,10 @@ export function createDataClipboard({
 
   return {
     setItems(nextItems = []) {
-      items = nextItems;
+      items = nextItems.map((item) => ({
+        ...item,
+        category: normalizeCategoryId(item.category),
+      }));
       renderItems();
     },
     getItems() {

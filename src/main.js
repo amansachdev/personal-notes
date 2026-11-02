@@ -25,13 +25,53 @@ const root = document.querySelector('#app');
 const tabsCollection = () => collection(db, 'notepadTabs');
 const tabRef = (id) => doc(db, 'notepadTabs', id);
 
+const ACTIVE_TAB_STORAGE_KEY = 'notepad_active_tab_id';
+const THEME_STORAGE_KEY = 'notepad_theme';
+
 let tabs = [];
-let activeTabId = null;
+let activeTabId = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) || null;
+let initialTabSynced = false;
 let seedInProgress = false;
 let clipboardDocExists = false;
 let clipboardDirty = false;
 const dirtyTabs = new Set();
 const saveTimers = new Map();
+
+function setActiveTabId(id) {
+  activeTabId = id;
+  if (id) {
+    localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, id);
+  } else {
+    localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+  }
+}
+
+function getInitialTheme() {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+let currentTheme = getInitialTheme();
+
+function applyTheme(theme) {
+  currentTheme = theme;
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME_STORAGE_KEY, theme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', theme === 'dark' ? '#141714' : '#f5f4f0');
+  }
+  const themeBtn = document.querySelector('#theme-toggle');
+  if (themeBtn) {
+    const isDark = theme === 'dark';
+    themeBtn.textContent = isDark ? '☀️' : '🌙';
+    themeBtn.title = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+    themeBtn.setAttribute('aria-label', themeBtn.title);
+  }
+}
+
+applyTheme(currentTheme);
 
 function showSetup() {
   root.innerHTML = `<main class="center"><div class="brand"><span class="mark">n</span> notepad</div><section class="card"><h1>Set up your shared notes.</h1><p>Add the Firebase web app configuration to the repository Actions secrets to enable syncing.</p><a class="button" href="https://github.com/amansachdev/personal-notes#setup" target="_blank" rel="noreferrer">Open setup guide</a></section></main>`;
@@ -43,6 +83,7 @@ function startApp() {
       <div class="brand"><span class="mark">n</span> notepad</div>
       <div class="header-right">
         <div class="sync" aria-live="polite"><i></i><span id="status">Loading notes…</span></div>
+        <button id="theme-toggle" class="theme-toggle-btn" type="button" title="Toggle dark mode" aria-label="Toggle dark mode">${currentTheme === 'dark' ? '☀️' : '🌙'}</button>
         <button id="toggle-data-panel" class="data-toggle-btn" type="button" title="Toggle persistent Data Clipboard" aria-expanded="true">
           <span class="data-toggle-icon">📋</span>
           <span>Data</span>
@@ -98,7 +139,7 @@ function startApp() {
         <div id="data-list" class="data-list"></div>
       </aside>
     </div>
-    <footer><span>Anyone with this link can view and edit these notes · Markdown &amp; Data Clipboard synced</span><span id="count"></span></footer>
+    <footer><span id="count"></span></footer>
   </main>
   <dialog id="rename-dialog" class="rename-dialog">
     <form id="rename-form">
@@ -116,7 +157,7 @@ function startApp() {
       </div>
       <div class="field-group">
         <label class="field-label" for="data-label-input">Label</label>
-        <input id="data-label-input" name="label" maxlength="60" autocomplete="off" placeholder="e.g. LinkedIn Profile, Home Address" required />
+        <input id="data-label-input" name="label" maxlength="60" autocomplete="off" placeholder="e.g. LinkedIn, GitHub, Home Address" required />
       </div>
       <div class="field-group">
         <label class="field-label" for="data-value-input">Content to copy</label>
@@ -128,6 +169,11 @@ function startApp() {
       </div>
     </form>
   </dialog>`;
+
+  applyTheme(currentTheme);
+  document.querySelector('#theme-toggle').addEventListener('click', () => {
+    applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+  });
 
   const editorEl = document.querySelector('#note');
   const toolbarEl = document.querySelector('#format-toolbar');
@@ -207,10 +253,13 @@ function startApp() {
       updateCount();
       clearTimeout(saveTimers.get(tab.id));
       const id = tab.id;
-      saveTimers.set(id, setTimeout(() => {
-        saveTimers.delete(id);
-        saveTab(id);
-      }, 500));
+      saveTimers.set(
+        id,
+        setTimeout(() => {
+          saveTimers.delete(id);
+          saveTab(id);
+        }, 500),
+      );
     },
   });
 
@@ -258,14 +307,16 @@ function startApp() {
   }
 
   function renderTabs() {
-    tabList.innerHTML = tabs.map((tab) => {
-      const selected = tab.id === activeTabId;
-      return `<div class="tab ${selected ? 'active' : ''}" role="presentation">
+    tabList.innerHTML = tabs
+      .map((tab) => {
+        const selected = tab.id === activeTabId;
+        return `<div class="tab ${selected ? 'active' : ''}" role="presentation">
         <button class="tab-select" type="button" role="tab" aria-selected="${selected}" aria-controls="note" data-action="select" data-id="${tab.id}" title="${escapeHtml(tab.title)}">${escapeHtml(tab.title || 'Untitled')}</button>
         <button class="tab-action rename-tab" type="button" data-action="rename" data-id="${tab.id}" aria-label="Rename ${escapeHtml(tab.title || 'tab')}" title="Rename tab">✎</button>
         <button class="tab-action delete-tab" type="button" data-id="${tab.id}" data-action="delete" aria-label="Delete ${escapeHtml(tab.title || 'tab')}" title="Delete tab">×</button>
       </div>`;
-    }).join('');
+      })
+      .join('');
     tabList.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
@@ -277,7 +328,7 @@ function startApp() {
       updatedAt: serverTimestamp(),
     };
     const result = await addDoc(tabsCollection(), newTab);
-    activeTabId = result.id;
+    setActiveTabId(result.id);
     setStatus('New tab created');
     return result.id;
   }
@@ -322,7 +373,7 @@ function startApp() {
         renderTabs();
         syncEditor(true);
       } else if (activeTabId === id) {
-        activeTabId = tabs.find((item) => item.id !== id)?.id || null;
+        setActiveTabId(tabs.find((item) => item.id !== id)?.id || null);
         renderTabs();
         syncEditor(true);
       }
@@ -339,7 +390,7 @@ function startApp() {
     if (!button) return;
     const { action, id } = button.dataset;
     if (action === 'select') {
-      activeTabId = id;
+      setActiveTabId(id);
       renderTabs();
       syncEditor(true);
       setStatus(dirtyTabs.has(id) ? 'Saving…' : 'All changes saved');
@@ -442,7 +493,11 @@ function startApp() {
       return local && dirtyTabs.has(remote.id) ? { ...remote, text: local.text } : remote;
     });
     if (!activeTabId || !tabs.some((tab) => tab.id === activeTabId)) {
-      activeTabId = tabs[0].id;
+      setActiveTabId(tabs[0].id);
+      initialTabSynced = true;
+      syncEditor(true);
+    } else if (!initialTabSynced) {
+      initialTabSynced = true;
       syncEditor(true);
     } else {
       syncEditor();
