@@ -16,9 +16,16 @@ import {
   parseClipboardItems,
   serializeClipboardItems,
 } from './clipboard.js';
+import { createAgentInbox } from './agents.js';
 import { createRichEditor } from './editor.js';
 import { configured, db } from './firebase.js';
 import { escapeHtml } from './markdown.js';
+import {
+  PLANNER_DOC_ID,
+  createPlanner,
+  parsePlannerItems,
+  serializePlannerItems,
+} from './planner.js';
 import './style.css';
 
 const root = document.querySelector('#app');
@@ -27,6 +34,18 @@ const tabRef = (id) => doc(db, 'notepadTabs', id);
 
 const ACTIVE_TAB_STORAGE_KEY = 'notepad_active_tab_id';
 const THEME_STORAGE_KEY = 'notepad_theme';
+const PLANNER_BACKUP_KEY = 'notepad_planner_backup';
+
+// Pinned system tabs: always present, can't be renamed or deleted.
+const PLANNER_TAB_ID = '__planner';
+const AGENTS_TAB_ID = '__agents';
+const PINNED_TABS = [
+  { id: PLANNER_TAB_ID, icon: '🗓', title: 'Planner' },
+  { id: AGENTS_TAB_ID, icon: '🤖', title: 'AI Agents' },
+];
+const isPinnedTab = (id) => PINNED_TABS.some((tab) => tab.id === id);
+// Firestore docs in notepadTabs that back special features rather than note tabs.
+const SYSTEM_DOC_IDS = new Set([CLIPBOARD_DOC_ID, PLANNER_DOC_ID]);
 
 let tabs = [];
 let activeTabId = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) || null;
@@ -34,6 +53,9 @@ let initialTabSynced = false;
 let seedInProgress = false;
 let clipboardDocExists = false;
 let clipboardDirty = false;
+let plannerDocExists = false;
+let plannerDirty = false;
+let agentSummary = { needsMe: 0, open: 0, total: 0 };
 const dirtyTabs = new Set();
 const saveTimers = new Map();
 
@@ -92,7 +114,7 @@ function startApp() {
       </div>
     </header>
     <div class="workspace">
-      <section class="notes-pane">
+      <section class="notes-pane" id="notes-pane" data-view="note">
         <div class="tab-row"><nav class="tab-list" id="tab-list" role="tablist" aria-label="Notes"></nav><button id="add-tab" class="add-tab" type="button" title="Create a new tab">＋ <span>New tab</span></button></div>
         <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting">
           <div class="toolbar-group">
@@ -120,6 +142,8 @@ function startApp() {
           </div>
         </div>
         <div id="note" class="note-editor" contenteditable="false" role="textbox" aria-multiline="true" aria-label="Note text" data-placeholder="Start typing or paste Markdown here… (try # Heading, - [ ] Task, **bold**)" spellcheck="true" data-empty="true" data-disabled="true"></div>
+        <div id="planner-view" class="special-view planner-view" role="tabpanel" aria-label="Planner"></div>
+        <div id="agents-view" class="special-view agents-view" role="tabpanel" aria-label="AI Agents"></div>
       </section>
       <aside id="data-panel" class="data-panel open" aria-label="Persistent Data Clipboard">
         <div class="data-panel-header">
@@ -241,6 +265,75 @@ function startApp() {
     dataClipboard.setItems(parseClipboardItems(cachedClipboard));
   }
 
+  const notesPane = document.querySelector('#notes-pane');
+
+  async function persistPlannerToFirestore(items) {
+    const serialized = serializePlannerItems(items);
+    localStorage.setItem(PLANNER_BACKUP_KEY, serialized);
+    plannerDirty = true;
+    setStatus('Saving planner…');
+    try {
+      if (plannerDocExists) {
+        await updateDoc(tabRef(PLANNER_DOC_ID), { text: serialized, updatedAt: serverTimestamp() });
+      } else {
+        await setDoc(tabRef(PLANNER_DOC_ID), {
+          title: PLANNER_DOC_ID,
+          text: serialized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        plannerDocExists = true;
+      }
+      // Only mark clean if no newer change was made while this save was in flight
+      if (localStorage.getItem(PLANNER_BACKUP_KEY) === serialized) {
+        plannerDirty = false;
+        setStatus('All changes saved');
+      }
+    } catch (error) {
+      plannerDirty = false;
+      setStatus('Could not sync planner', 'error');
+      console.error(error);
+    }
+  }
+
+  const planner = createPlanner({
+    container: document.querySelector('#planner-view'),
+    onSaveItems: persistPlannerToFirestore,
+    onChange() {
+      if (activeTabId === PLANNER_TAB_ID) updateCount();
+    },
+  });
+  const cachedPlanner = localStorage.getItem(PLANNER_BACKUP_KEY);
+  if (cachedPlanner) planner.setItems(parsePlannerItems(cachedPlanner));
+
+  const agentInbox = createAgentInbox({
+    container: document.querySelector('#agents-view'),
+    db,
+    onStatusChange(message, state = '') {
+      setStatus(message, state);
+    },
+    onSummaryChange(summary) {
+      agentSummary = summary;
+      updateAgentsBadge();
+      if (activeTabId === AGENTS_TAB_ID) updateCount();
+    },
+  });
+
+  function updateAgentsBadge() {
+    const badge = tabList.querySelector('#agents-badge');
+    if (badge) {
+      badge.textContent = String(agentSummary.needsMe);
+      badge.hidden = agentSummary.needsMe === 0;
+    }
+    document.title = agentSummary.needsMe ? `(${agentSummary.needsMe}) Notepad` : 'Notepad';
+  }
+
+  function updateView() {
+    notesPane.dataset.view =
+      activeTabId === PLANNER_TAB_ID ? 'planner' : activeTabId === AGENTS_TAB_ID ? 'agents' : 'note';
+    updateCount();
+  }
+
   const richEditor = createRichEditor({
     editor: editorEl,
     toolbar: toolbarEl,
@@ -273,7 +366,17 @@ function startApp() {
   });
 
   function updateCount() {
-    count.textContent = `${richEditor.getCharacterCount().toLocaleString()} characters`;
+    if (activeTabId === PLANNER_TAB_ID) {
+      const items = planner.getItems();
+      const done = items.filter((item) => item.done).length;
+      count.textContent = `${items.length - done} open · ${done} done`;
+    } else if (activeTabId === AGENTS_TAB_ID) {
+      count.textContent = `${agentSummary.open} open thread${agentSummary.open === 1 ? '' : 's'} · ${agentSummary.needsMe} waiting on you`;
+    } else if (!activeTab()) {
+      count.textContent = '';
+    } else {
+      count.textContent = `${richEditor.getCharacterCount().toLocaleString()} characters`;
+    }
   }
 
   /**
@@ -286,7 +389,7 @@ function startApp() {
     richEditor.setDisabled(!tab);
     if (!tab) {
       richEditor.setValue('');
-      count.textContent = '';
+      updateCount();
       return;
     }
     const incomingText = tab.text || '';
@@ -307,7 +410,16 @@ function startApp() {
   }
 
   function renderTabs() {
-    tabList.innerHTML = tabs
+    const pinnedHtml = PINNED_TABS.map((tab) => {
+      const selected = tab.id === activeTabId;
+      const badge = tab.id === AGENTS_TAB_ID
+        ? '<b id="agents-badge" class="tab-badge" title="Agent questions waiting for you" hidden>0</b>'
+        : '';
+      return `<div class="tab pinned-tab ${selected ? 'active' : ''}" role="presentation">
+        <button class="tab-select" type="button" role="tab" aria-selected="${selected}" aria-controls="${tab.id === PLANNER_TAB_ID ? 'planner-view' : 'agents-view'}" data-action="select" data-id="${tab.id}" title="${tab.title} (pinned)"><span class="pinned-icon" aria-hidden="true">${tab.icon}</span>${tab.title}${badge}</button>
+      </div>`;
+    }).join('');
+    tabList.innerHTML = pinnedHtml + '<span class="tab-separator" aria-hidden="true"></span>' + tabs
       .map((tab) => {
         const selected = tab.id === activeTabId;
         return `<div class="tab ${selected ? 'active' : ''}" role="presentation">
@@ -318,6 +430,8 @@ function startApp() {
       })
       .join('');
     tabList.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    updateAgentsBadge();
+    updateView();
   }
 
   async function createTab(title = `Note ${tabs.length + 1}`, text = '') {
@@ -385,6 +499,9 @@ function startApp() {
     }
   }
 
+  // Show the pinned tabs (and the right view) immediately, before notes finish loading.
+  renderTabs();
+
   tabList.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-action]');
     if (!button) return;
@@ -394,6 +511,8 @@ function startApp() {
       renderTabs();
       syncEditor(true);
       setStatus(dirtyTabs.has(id) ? 'Saving…' : 'All changes saved');
+      if (id === PLANNER_TAB_ID) planner.focus();
+      else if (id === AGENTS_TAB_ID) agentInbox.focus();
     } else if (action === 'rename') {
       renameTab(id);
     } else if (action === 'delete') {
@@ -439,8 +558,15 @@ function startApp() {
       (item) => item.id === CLIPBOARD_DOC_ID || item.title === CLIPBOARD_DOC_ID,
     );
     const noteDocs = allDocs.filter(
-      (item) => item.id !== CLIPBOARD_DOC_ID && item.title !== CLIPBOARD_DOC_ID,
+      (item) => !SYSTEM_DOC_IDS.has(item.id) && item.title !== CLIPBOARD_DOC_ID,
     );
+
+    const plannerDoc = allDocs.find((item) => item.id === PLANNER_DOC_ID);
+    plannerDocExists = Boolean(plannerDoc);
+    if (plannerDoc && !plannerDirty) {
+      planner.setItems(parsePlannerItems(plannerDoc.text));
+      localStorage.setItem(PLANNER_BACKUP_KEY, plannerDoc.text || '');
+    }
 
     clipboardDocExists = Boolean(clipboardDoc);
 
@@ -492,7 +618,7 @@ function startApp() {
       const local = previousTabs.get(remote.id);
       return local && dirtyTabs.has(remote.id) ? { ...remote, text: local.text } : remote;
     });
-    if (!activeTabId || !tabs.some((tab) => tab.id === activeTabId)) {
+    if (!activeTabId || (!isPinnedTab(activeTabId) && !tabs.some((tab) => tab.id === activeTabId))) {
       setActiveTabId(tabs[0].id);
       initialTabSynced = true;
       syncEditor(true);
@@ -504,7 +630,7 @@ function startApp() {
     }
     renderTabs();
     richEditor.setDisabled(false);
-    if (!dirtyTabs.has(activeTabId) && !clipboardDirty) setStatus('All changes saved');
+    if (!dirtyTabs.has(activeTabId) && !clipboardDirty && !plannerDirty) setStatus('All changes saved');
   }, (error) => {
     setStatus('Sync unavailable', 'error');
     console.error(error);

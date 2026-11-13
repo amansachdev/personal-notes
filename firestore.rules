@@ -11,5 +11,28 @@ service cloud.firestore {
         && request.resource.data.createdAt is timestamp
         && request.resource.data.updatedAt is timestamp;
     }
+
+    // AI Agents inbox: one document per message (instructions, questions, updates, replies).
+    // See AGENT_INBOX.md for the schema agents use over the REST API.
+    function validAgentMessage(data) {
+      return data.keys().hasAll(['author', 'to', 'kind', 'text', 'replyTo', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['author', 'to', 'kind', 'text', 'replyTo', 'status', 'createdAt', 'updatedAt'])
+        && data.author is string && data.author.size() > 0 && data.author.size() <= 60
+        && data.to is string && data.to.size() <= 60
+        && data.kind in ['instruction', 'question', 'update', 'reply']
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 20000
+        && data.replyTo is string && data.replyTo.size() <= 128
+        && data.status in ['open', 'done']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /agentMessages/{messageId} {
+      allow read, delete: if true;
+      allow create: if validAgentMessage(request.resource.data);
+      // Only the status (and text) may change after posting; author, kind, thread and time are fixed.
+      allow update: if validAgentMessage(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'text', 'updatedAt']);
+    }
   }
 }
