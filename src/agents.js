@@ -376,8 +376,31 @@ export function createAgentInbox({ container, db, onStatusChange, onSummaryChang
 
   render();
 
+  function getCopyText() {
+    if (!loaded) return '';
+    const visible = filteredThreads();
+    if (!visible.length) return '';
+    return visible
+      .map((thread) => {
+        const who = thread.author === ME ? 'You' : thread.author;
+        const kind = KIND_LABELS[thread.kind] || thread.kind;
+        const target = thread.to ? ` -> ${thread.to}` : '';
+        const status = thread.status === 'done' ? 'DONE' : thread.needsMe ? 'WAITING FOR YOU' : 'OPEN';
+        const lines = [`[${status}] ${who} (${kind}${target}):`, thread.text];
+        for (const reply of thread.replies) {
+          const replyWho = reply.author === ME ? 'You' : reply.author;
+          const replyKind =
+            reply.kind !== 'reply' ? ` (${KIND_LABELS[reply.kind] || reply.kind})` : '';
+          lines.push('', `  ${replyWho}${replyKind}:`, ...reply.text.split('\n').map((line) => `  ${line}`));
+        }
+        return lines.join('\n');
+      })
+      .join('\n\n---\n\n');
+  }
+
   return {
     summary,
+    getCopyText,
     focus() {
       newText.focus();
     },

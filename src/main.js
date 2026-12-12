@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import {
   CLIPBOARD_DOC_ID,
+  copyTextToSystemClipboard,
   createDataClipboard,
   parseClipboardItems,
   serializeClipboardItems,
@@ -115,7 +116,13 @@ function startApp() {
     </header>
     <div class="workspace">
       <section class="notes-pane" id="notes-pane" data-view="note">
-        <div class="tab-row"><nav class="tab-list" id="tab-list" role="tablist" aria-label="Notes"></nav><button id="add-tab" class="add-tab" type="button" title="Create a new tab">＋ <span>New tab</span></button></div>
+        <div class="tab-row">
+          <nav class="tab-list" id="tab-list" role="tablist" aria-label="Notes"></nav>
+          <div class="tab-row-actions">
+            <button id="copy-page" class="copy-page-btn" type="button" title="Copy everything on the current page" aria-label="Copy everything on the current page" disabled>⧉ <span>Copy all</span></button>
+            <button id="add-tab" class="add-tab" type="button" title="Create a new tab">＋ <span>New tab</span></button>
+          </div>
+        </div>
         <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting">
           <div class="toolbar-group">
             <button type="button" class="tool-btn" data-cmd="h1" title="Heading 1 (# + space)">H1</button>
@@ -202,11 +209,15 @@ function startApp() {
   const editorEl = document.querySelector('#note');
   const toolbarEl = document.querySelector('#format-toolbar');
   const tabList = document.querySelector('#tab-list');
+  const copyPageBtn = document.querySelector('#copy-page');
   const status = document.querySelector('#status');
   const count = document.querySelector('#count');
   const renameDialog = document.querySelector('#rename-dialog');
   const renameInput = document.querySelector('#rename-input');
   let renamingTabId = null;
+  let copyFeedbackTimer = null;
+  let agentInbox = null;
+  let richEditor = null;
 
   function setStatus(message, state = '') {
     status.textContent = message;
@@ -306,7 +317,7 @@ function startApp() {
   const cachedPlanner = localStorage.getItem(PLANNER_BACKUP_KEY);
   if (cachedPlanner) planner.setItems(parsePlannerItems(cachedPlanner));
 
-  const agentInbox = createAgentInbox({
+  agentInbox = createAgentInbox({
     container: document.querySelector('#agents-view'),
     db,
     onStatusChange(message, state = '') {
@@ -334,7 +345,7 @@ function startApp() {
     updateCount();
   }
 
-  const richEditor = createRichEditor({
+  richEditor = createRichEditor({
     editor: editorEl,
     toolbar: toolbarEl,
     onChange(serializedHtml) {
@@ -365,6 +376,29 @@ function startApp() {
     }, 0);
   });
 
+  function hasCurrentPageContent() {
+    if (activeTabId === PLANNER_TAB_ID) return planner.getItems().length > 0;
+    if (activeTabId === AGENTS_TAB_ID) return Boolean(agentInbox?.getCopyText());
+    return Boolean(activeTab() && richEditor && !richEditor.isEmpty());
+  }
+
+  function resetCopyPageFeedback() {
+    if (!copyFeedbackTimer) return;
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = null;
+    copyPageBtn.classList.remove('copied');
+    copyPageBtn.innerHTML = '⧉ <span>Copy all</span>';
+  }
+
+  function syncCopyPageButton() {
+    if (!copyPageBtn || copyFeedbackTimer) return;
+    const canCopy = hasCurrentPageContent();
+    copyPageBtn.disabled = !canCopy;
+    copyPageBtn.title = canCopy
+      ? 'Copy everything on the current page'
+      : 'Nothing on this page to copy';
+  }
+
   function updateCount() {
     if (activeTabId === PLANNER_TAB_ID) {
       const items = planner.getItems();
@@ -372,11 +406,12 @@ function startApp() {
       count.textContent = `${items.length - done} open · ${done} done`;
     } else if (activeTabId === AGENTS_TAB_ID) {
       count.textContent = `${agentSummary.open} open thread${agentSummary.open === 1 ? '' : 's'} · ${agentSummary.needsMe} waiting on you`;
-    } else if (!activeTab()) {
+    } else if (!activeTab() || !richEditor) {
       count.textContent = '';
     } else {
       count.textContent = `${richEditor.getCharacterCount().toLocaleString()} characters`;
     }
+    syncCopyPageButton();
   }
 
   /**
@@ -507,6 +542,7 @@ function startApp() {
     if (!button) return;
     const { action, id } = button.dataset;
     if (action === 'select') {
+      resetCopyPageFeedback();
       setActiveTabId(id);
       renderTabs();
       syncEditor(true);
@@ -520,9 +556,52 @@ function startApp() {
     }
   });
 
+  copyPageBtn.addEventListener('click', async () => {
+    let plain = '';
+    let html = '';
+    let pageLabel = 'page';
+
+    if (activeTabId === PLANNER_TAB_ID) {
+      plain = planner.getCopyText();
+      pageLabel = 'Planner';
+    } else if (activeTabId === AGENTS_TAB_ID) {
+      plain = agentInbox.getCopyText();
+      pageLabel = 'AI Agents';
+    } else {
+      const tab = activeTab();
+      if (tab && richEditor) {
+        ({ plain, html } = richEditor.getCopyPayload());
+        pageLabel = `“${tab.title || 'Untitled'}”`;
+      }
+    }
+
+    if (!plain) {
+      setStatus('Nothing to copy on this page');
+      return;
+    }
+
+    try {
+      await copyTextToSystemClipboard(plain, html);
+      clearTimeout(copyFeedbackTimer);
+      copyPageBtn.classList.add('copied');
+      copyPageBtn.innerHTML = '✓ <span>Copied</span>';
+      setStatus(`Copied ${pageLabel} to clipboard`);
+      copyFeedbackTimer = setTimeout(() => {
+        copyFeedbackTimer = null;
+        copyPageBtn.classList.remove('copied');
+        copyPageBtn.innerHTML = '⧉ <span>Copy all</span>';
+        syncCopyPageButton();
+      }, 1600);
+    } catch (error) {
+      setStatus('Could not copy page to clipboard', 'error');
+      console.error(error);
+    }
+  });
+
   document.querySelector('#add-tab').addEventListener('click', async (event) => {
     event.currentTarget.disabled = true;
     try {
+      resetCopyPageFeedback();
       await createTab();
       renderTabs();
       syncEditor(true);

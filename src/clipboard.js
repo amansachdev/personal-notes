@@ -76,7 +76,25 @@ export function serializeClipboardItems(items = []) {
   return JSON.stringify(items);
 }
 
-async function copyTextToSystemClipboard(text) {
+export async function copyTextToSystemClipboard(text, html = '') {
+  if (
+    html &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.write === 'function' &&
+    typeof ClipboardItem !== 'undefined'
+  ) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+        }),
+      ]);
+      return;
+    } catch {
+      // Fall back to plain-text clipboard write below.
+    }
+  }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     await navigator.clipboard.writeText(text);
     return;

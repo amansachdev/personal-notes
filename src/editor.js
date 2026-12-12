@@ -1,4 +1,10 @@
-import { escapeHtml, looksLikeMarkdown, markdownToHtml, storedTextToHtml } from './markdown.js';
+import {
+  editorDomToText,
+  escapeHtml,
+  looksLikeMarkdown,
+  markdownToHtml,
+  storedTextToHtml,
+} from './markdown.js';
 
 /**
  * Creates a task-list `<li>` element.
@@ -1101,10 +1107,26 @@ export function createRichEditor({ editor, toolbar, onChange }) {
     }
   });
 
+  function getCopyPayload() {
+    if (isEditorEmpty()) return { plain: '', html: '' };
+    const plain = editorDomToText(editor);
+    const clone = editor.cloneNode(true);
+    const liveBoxes = editor.querySelectorAll('input[type="checkbox"]');
+    clone.querySelectorAll('input[type="checkbox"]').forEach((box, idx) => {
+      const checked = liveBoxes[idx] ? liveBoxes[idx].checked : box.hasAttribute('checked');
+      box.checked = checked;
+      box.toggleAttribute('checked', checked);
+    });
+    const html = clone.innerHTML.replace(/\u200B/g, '');
+    return { plain, html };
+  }
+
   return {
     setValue,
     getValue: getSerializedValue,
     getCharacterCount,
+    getCopyPayload,
+    isEmpty: isEditorEmpty,
     setDisabled,
     focus: () => editor.focus(),
     isFocused: () => editor.contains(document.activeElement),

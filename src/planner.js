@@ -330,6 +330,25 @@ export function createPlanner({ container, onSaveItems, onChange }) {
 
   render();
 
+  function formatItemForCopy(item) {
+    const meta = [];
+    if (item.priority && PRIORITIES[item.priority]) meta.push(`[${PRIORITIES[item.priority].short}]`);
+    if (item.due) meta.push(`(due ${item.due})`);
+    const suffix = meta.length ? ` ${meta.join(' ')}` : '';
+    return `- [${item.done ? 'x' : ' '}] ${item.text}${suffix}`;
+  }
+
+  function getCopyText() {
+    if (!items.length) return '';
+    const open = items.filter((item) => !item.done).map(formatItemForCopy);
+    const done = items
+      .filter((item) => item.done)
+      .sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0))
+      .map(formatItemForCopy);
+    if (open.length && done.length) return `${open.join('\n')}\n\n${done.join('\n')}`;
+    return [...open, ...done].join('\n');
+  }
+
   return {
     setItems(nextItems = []) {
       items = nextItems;
@@ -341,6 +360,7 @@ export function createPlanner({ container, onSaveItems, onChange }) {
     getItems() {
       return items;
     },
+    getCopyText,
     focus() {
       textInput.focus();
     },
