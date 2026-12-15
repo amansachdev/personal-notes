@@ -341,7 +341,7 @@ export function createAgentInbox({ container, db, onStatusChange, onSummaryChang
     }
   });
 
-  onSnapshot(
+  const unsubscribe = onSnapshot(
     query(messagesCollection(), orderBy('createdAt', 'asc')),
     (snapshot) => {
       const messages = snapshot.docs.map((item) => {
@@ -370,7 +370,7 @@ export function createAgentInbox({ container, db, onStatusChange, onSummaryChang
   );
 
   // Keep the relative timestamps fresh.
-  setInterval(() => {
+  const refreshTimer = setInterval(() => {
     if (container.offsetParent !== null && !listEl.contains(document.activeElement)) render();
   }, 60000);
 
@@ -403,6 +403,10 @@ export function createAgentInbox({ container, db, onStatusChange, onSummaryChang
     getCopyText,
     focus() {
       newText.focus();
+    },
+    destroy() {
+      unsubscribe();
+      clearInterval(refreshTimer);
     },
   };
 }

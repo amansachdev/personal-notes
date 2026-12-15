@@ -1,3 +1,4 @@
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -19,7 +20,7 @@ import {
 } from './clipboard.js';
 import { createAgentInbox } from './agents.js';
 import { createRichEditor } from './editor.js';
-import { configured, db } from './firebase.js';
+import { auth, configured, db, googleProvider } from './firebase.js';
 import { escapeHtml } from './markdown.js';
 import {
   PLANNER_DOC_ID,
@@ -33,8 +34,10 @@ const root = document.querySelector('#app');
 const tabsCollection = () => collection(db, 'notepadTabs');
 const tabRef = (id) => doc(db, 'notepadTabs', id);
 
+const ALLOWED_EMAIL = 'sachdevaman7@gmail.com';
 const ACTIVE_TAB_STORAGE_KEY = 'notepad_active_tab_id';
 const THEME_STORAGE_KEY = 'notepad_theme';
+const CLIPBOARD_BACKUP_KEY = 'notepad_clipboard_backup';
 const PLANNER_BACKUP_KEY = 'notepad_planner_backup';
 
 // Pinned system tabs: always present, can't be renamed or deleted.
@@ -59,6 +62,7 @@ let plannerDirty = false;
 let agentSummary = { needsMe: 0, open: 0, total: 0 };
 const dirtyTabs = new Set();
 const saveTimers = new Map();
+let stopAppCleanup = null;
 
 function setActiveTabId(id) {
   activeTabId = id;
@@ -97,10 +101,98 @@ function applyTheme(theme) {
 applyTheme(currentTheme);
 
 function showSetup() {
-  root.innerHTML = `<main class="center"><div class="brand"><span class="mark">n</span> notepad</div><section class="card"><h1>Set up your shared notes.</h1><p>Add the Firebase web app configuration to the repository Actions secrets to enable syncing.</p><a class="button" href="https://github.com/amansachdev/personal-notes#setup" target="_blank" rel="noreferrer">Open setup guide</a></section></main>`;
+  root.innerHTML = `<main class="center"><div class="brand"><span class="mark">n</span> notepad</div><section class="card"><h1>Set up your private notes.</h1><p>Add the Firebase web app configuration to the repository Actions secrets to enable syncing.</p><a class="button" href="https://github.com/amansachdev/personal-notes#setup" target="_blank" rel="noreferrer">Open setup guide</a></section></main>`;
 }
 
-function startApp() {
+function showAuthLoading() {
+  root.innerHTML = `<main class="center"><div class="brand"><span class="mark">n</span> notepad</div><section class="card"><p class="auth-loading">Checking sign-in…</p></section></main>`;
+}
+
+function showLogin(errorMessage = '') {
+  root.innerHTML = `<main class="center">
+    <div class="brand"><span class="mark">n</span> notepad</div>
+    <section class="card">
+      <h1>Your notes, on every device.</h1>
+      <p>Sign in with Google to view and edit your private notes, Planner, and Data Clipboard.</p>
+      <button class="button" id="login" type="button">Continue with Google</button>
+      <p class="auth-error" id="auth-error" ${errorMessage ? '' : 'hidden'}>${escapeHtml(errorMessage)}</p>
+    </section>
+    <footer>Private to your account</footer>
+  </main>`;
+  const loginBtn = document.querySelector('#login');
+  const errorEl = document.querySelector('#auth-error');
+  loginBtn.addEventListener('click', async () => {
+    loginBtn.disabled = true;
+    loginBtn.textContent = 'Opening Google…';
+    errorEl.hidden = true;
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      loginBtn.disabled = false;
+      loginBtn.textContent = 'Continue with Google';
+      if (error?.code === 'auth/popup-closed-by-user' || error?.code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      errorEl.textContent =
+        error?.code === 'auth/popup-blocked'
+          ? 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.'
+          : `Sign in failed: ${error.message}`;
+      errorEl.hidden = false;
+    }
+  });
+}
+
+function showUnauthorized(user) {
+  const email = user?.email || 'this account';
+  root.innerHTML = `<main class="center">
+    <div class="brand"><span class="mark">n</span> notepad</div>
+    <section class="card">
+      <h1>Access restricted.</h1>
+      <p>Signed in as <strong>${escapeHtml(email)}</strong>, which doesn’t have access to this private notepad.</p>
+      <div class="auth-actions">
+        <button class="button" id="switch-account" type="button">Switch Google account</button>
+        <button class="cancel-button" id="unauthorized-signout" type="button">Sign out</button>
+      </div>
+      <p class="auth-error" id="auth-error" hidden></p>
+    </section>
+    <footer>Private to your account</footer>
+  </main>`;
+  const errorEl = document.querySelector('#auth-error');
+  document.querySelector('#switch-account').addEventListener('click', async (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    errorEl.hidden = true;
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      btn.disabled = false;
+      if (error?.code !== 'auth/popup-closed-by-user' && error?.code !== 'auth/cancelled-popup-request') {
+        errorEl.textContent = `Sign in failed: ${error.message}`;
+        errorEl.hidden = false;
+      }
+    }
+  });
+  document.querySelector('#unauthorized-signout').addEventListener('click', () => signOut(auth));
+}
+
+function startApp(user) {
+  tabs = [];
+  initialTabSynced = false;
+  seedInProgress = false;
+  clipboardDocExists = false;
+  clipboardDirty = false;
+  plannerDocExists = false;
+  plannerDirty = false;
+  agentSummary = { needsMe: 0, open: 0, total: 0 };
+  dirtyTabs.clear();
+  saveTimers.forEach((timer) => clearTimeout(timer));
+  saveTimers.clear();
+
+  const userLabel = escapeHtml(user.displayName || user.email || 'Signed in');
+  const userAvatar = user.photoURL
+    ? `<img src="${escapeHtml(user.photoURL)}" alt="" referrerpolicy="no-referrer">`
+    : '';
+
   root.innerHTML = `<main class="notepad">
     <header>
       <div class="brand"><span class="mark">n</span> notepad</div>
@@ -112,6 +204,8 @@ function startApp() {
           <span>Data</span>
           <b id="data-count-badge" class="data-badge">0</b>
         </button>
+        <span class="user" title="${escapeHtml(user.email || '')}">${userAvatar}<span class="user-name">${userLabel}</span></span>
+        <button id="signout" class="signout-btn" type="button" title="Sign out">Sign out</button>
       </div>
     </header>
     <div class="workspace">
@@ -204,6 +298,11 @@ function startApp() {
   applyTheme(currentTheme);
   document.querySelector('#theme-toggle').addEventListener('click', () => {
     applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+  });
+  document.querySelector('#signout').addEventListener('click', async () => {
+    localStorage.removeItem(CLIPBOARD_BACKUP_KEY);
+    localStorage.removeItem(PLANNER_BACKUP_KEY);
+    await signOut(auth);
   });
 
   const editorEl = document.querySelector('#note');
@@ -631,7 +730,7 @@ function startApp() {
   document.querySelector('#cancel-rename').addEventListener('click', () => renameDialog.close());
 
   const tabsQuery = query(tabsCollection(), orderBy('createdAt', 'asc'));
-  onSnapshot(tabsQuery, async (snapshot) => {
+  const unsubscribeTabs = onSnapshot(tabsQuery, async (snapshot) => {
     const allDocs = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
     const clipboardDoc = allDocs.find(
       (item) => item.id === CLIPBOARD_DOC_ID || item.title === CLIPBOARD_DOC_ID,
@@ -714,7 +813,31 @@ function startApp() {
     setStatus('Sync unavailable', 'error');
     console.error(error);
   });
+
+  stopAppCleanup = () => {
+    unsubscribeTabs();
+    agentInbox?.destroy?.();
+    clearTimeout(copyFeedbackTimer);
+    saveTimers.forEach((timer) => clearTimeout(timer));
+    saveTimers.clear();
+  };
 }
 
-if (!configured) showSetup();
-else startApp();
+if (!configured) {
+  showSetup();
+} else {
+  showAuthLoading();
+  onAuthStateChanged(auth, (user) => {
+    stopAppCleanup?.();
+    stopAppCleanup = null;
+    document.title = 'Notepad';
+
+    if (!user) {
+      showLogin();
+    } else if (user.email?.toLowerCase() !== ALLOWED_EMAIL) {
+      showUnauthorized(user);
+    } else {
+      startApp(user);
+    }
+  });
+}

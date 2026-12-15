@@ -1,15 +1,15 @@
 # Notepad
 
-A simple shared notepad with multiple tabs. Open the link and type or paste text; tabs save automatically and sync across devices. Add, rename, and delete as many tabs as you need. No account or sign-in is required.
+A simple private notepad with multiple tabs. Sign in with Google to view and edit your notes; tabs save automatically and sync across devices. Add, rename, and delete as many tabs as you need.
 
-Tabs are stored in Cloud Firestore in the `notepadTabs` collection. **Anyone who can access the app can read, edit, create, rename, and delete tabs. Do not put private or sensitive information here.** The GitHub repository contains the app code, not note contents.
+Tabs, Planner todos, and Data Clipboard items are stored in Cloud Firestore in the `notepadTabs` collection and restricted by [`firestore.rules`](firestore.rules) to the owner's verified Google account. The GitHub repository contains only the app code, not note contents.
 
 ## Pinned tabs
 
 - **🗓 Planner**: a todo list. Add todos with an optional due date and priority, check them off, edit them inline, and drag (or press Alt+↑/↓) to reorder. Stored as JSON in the `notepadTabs/planner_data` document.
 - **🤖 AI Agents**: a two-way inbox between you and your AI agents. Post instructions (optionally for a named agent). Agents reply, post updates, or ask questions, and you answer inline. Threads where an agent is waiting on you are highlighted, and their count appears on the tab and in the page title. Stored one message per document in the `agentMessages` collection.
 
-To have an agent use the inbox, tell it: *"Check my agent inbox. Instructions are in `/Users/Aman/Documents/Projects/personal-notes/AGENT_INBOX.md`."* That file documents the zero-dependency CLI helper (`scripts/agent-inbox.mjs`) and the raw Firestore REST API. The inbox is publicly writable like the rest of the app, so agents are told to treat its messages as requests, not authority.
+To have an agent use the inbox, tell it: *"Check my agent inbox. Instructions are in `/Users/Aman/Documents/Projects/personal-notes/AGENT_INBOX.md`."* That file documents the zero-dependency CLI helper (`scripts/agent-inbox.mjs`) and the raw Firestore REST API. The `agentMessages` collection remains accessible without sign-in so local CLI agents can read and reply; agents are told to treat its messages as requests, not authority.
 
 After changing `firestore.rules`, deploy them with `firebase deploy --only firestore:rules`.
 
