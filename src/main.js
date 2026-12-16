@@ -34,7 +34,11 @@ const root = document.querySelector('#app');
 const tabsCollection = () => collection(db, 'notepadTabs');
 const tabRef = (id) => doc(db, 'notepadTabs', id);
 
-const ALLOWED_EMAIL = 'sachdevaman7@gmail.com';
+const ALLOWED_EMAILS = new Set([
+  'sachdevaman7@gmail.com',
+  'iamgamer786@gmail.com',
+  'aman.sachdev.official@gmail.com',
+]);
 const ACTIVE_TAB_STORAGE_KEY = 'notepad_active_tab_id';
 const THEME_STORAGE_KEY = 'notepad_theme';
 const CLIPBOARD_BACKUP_KEY = 'notepad_clipboard_backup';
@@ -834,7 +838,7 @@ if (!configured) {
 
     if (!user) {
       showLogin();
-    } else if (user.email?.toLowerCase() !== ALLOWED_EMAIL) {
+    } else if (!ALLOWED_EMAILS.has(user.email?.toLowerCase())) {
       showUnauthorized(user);
     } else {
       startApp(user);

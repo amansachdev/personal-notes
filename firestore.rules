@@ -4,7 +4,11 @@ service cloud.firestore {
     function isOwner() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'sachdevaman7@gmail.com';
+        && request.auth.token.email in [
+          'sachdevaman7@gmail.com',
+          'iamgamer786@gmail.com',
+          'aman.sachdev.official@gmail.com'
+        ];
     }
 
     match /notepadTabs/{tabId} {
